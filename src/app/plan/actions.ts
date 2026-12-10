@@ -20,8 +20,9 @@ import {
 import {
   PLAN_SYSTEM_PROMPT,
   buildPlanRequest,
+  buildSkeletonAdjustmentRequest,
   PLAN_ENRICHMENT_SYSTEM_PROMPT,
-  buildPlanEnrichmentRequest,
+  buildWeekEnrichmentRequest,
 } from "@/lib/ai/prompts/plan";
 import {
   profileSummary,
@@ -157,65 +158,21 @@ export type GeneratePlanResult =
   | { ok: true; planId: string }
   | { ok: false; error: string };
 
-/**
- * Second pass: ask the model to add concrete exercises to the detail-worthy days
- * of a freshly generated skeleton (gym/strength days, circuits), leaving simple
- * days high-level. Returns a NEW plan with the exercise lists merged in by
- * (weekNumber, dayOfWeek). Best-effort: on any failure or timeout we return the
- * skeleton unchanged, so a flaky enrichment never blocks saving the plan.
- */
-async function enrichPlan(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  userId: string,
-  nowIso: string,
-  plan: TrainingPlan,
-): Promise<TrainingPlan> {
-  const [profile, recentDetail, catalog] = await Promise.all([
-    profileSummary(supabase, userId),
-    recentDetailedWorkouts(supabase, userId, nowIso, 10),
-    exerciseCatalogSummary(supabase),
-  ]);
+// ── Skeleton generation (step 1 of 3) ───────────────────────────────────────
 
-  const enriched = await generateValidated({
-    feature: "plan-enrich",
-    schema: planEnrichmentSchema,
-    system: PLAN_ENRICHMENT_SYSTEM_PROMPT,
-    prompt: buildPlanEnrichmentRequest({
-      planJson: JSON.stringify(plan, null, 2),
-      profileSummary: profile,
-      recentDetail,
-      exerciseCatalog: catalog,
-    }),
-  });
-  if (!enriched.ok || enriched.object.days.length === 0) return plan;
-
-  // Index the enrichments by "week|weekday" so we can attach each to its day.
-  const bySlot = new Map(
-    enriched.object.days.map((d) => [`${d.weekNumber}|${d.dayOfWeek}`, d.exercises]),
-  );
-
-  return {
-    ...plan,
-    weeks: plan.weeks.map((week) => ({
-      ...week,
-      days: week.days.map((day) => {
-        const exercises = bySlot.get(`${week.weekNumber}|${day.dayOfWeek}`);
-        // Only attach to a real session; never put a movement list on a rest day.
-        return exercises && !day.isRestDay ? { ...day, exercises } : day;
-      }),
-    })),
-  };
-}
+export type GenerateSkeletonResult =
+  | { ok: true; plan: TrainingPlan; startDate: string }
+  | { ok: false; error: string };
 
 /**
- * Generate a dated, periodized plan from a finalized goal profile and save it.
- * The model produces a weekday-labeled skeleton; we own the calendar math
- * (start Monday + week count) so dates are always correct. Concrete workouts are
- * generated later, per day.
+ * Step 1: generate the high-level plan skeleton (name, summary, weekly
+ * focuses/targets — no concrete exercises). This is one LLM call that stays
+ * well under any timeout. Returns the skeleton + computed start date so the
+ * client can orchestrate the per-week enrichment calls.
  */
-export async function generatePlan(
+export async function generatePlanSkeleton(
   goalProfile: GoalProfile,
-): Promise<GeneratePlanResult> {
+): Promise<GenerateSkeletonResult> {
   const supabase = await createClient();
   const {
     data: { user },
@@ -226,7 +183,6 @@ export async function generatePlan(
   const today = now.slice(0, 10);
   const startDate = nextMonday(today);
 
-  // Size the plan: from start Monday to the goal date, or a default horizon.
   let numberOfWeeks = DEFAULT_HORIZON_WEEKS;
   if (goalProfile.targetDate) {
     numberOfWeeks = Math.min(
@@ -258,21 +214,141 @@ export async function generatePlan(
     }),
   });
   if (!generated.ok) return generated;
+  return { ok: true, plan: generated.object, startDate };
+}
 
-  // Second pass: fill concrete exercises into the days that warrant them (gym
-  // days, circuits), leaving simple days high-level. Best-effort — on failure
-  // this returns the skeleton unchanged, so it never blocks saving the plan.
-  const plan = await enrichPlan(supabase, user.id, now, generated.object);
+// ── Skeleton adjustment (optional, between step 1 and 2) ────────────────────
 
-  // Only one plan is active at a time. Archive any existing active plans before
-  // inserting the new one, so generating a fresh plan cleanly supersedes the old
-  // one (rather than leaving orphaned 'active' rows shadowed by date ordering).
-  // Editing an existing plan updates it in place and never comes through here.
+/**
+ * Revise the skeleton based on user feedback ("move the long run to Saturday",
+ * "make week 3 lighter"). Uses the same system prompt as initial generation so
+ * the model stays in the same coaching voice.
+ */
+export async function adjustPlanSkeleton(
+  goalProfile: GoalProfile,
+  currentPlan: TrainingPlan,
+  feedback: string,
+): Promise<GenerateSkeletonResult> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
+  const now = new Date().toISOString();
+  const today = now.slice(0, 10);
+  const startDate = nextMonday(today);
+
+  let numberOfWeeks = DEFAULT_HORIZON_WEEKS;
+  if (goalProfile.targetDate) {
+    numberOfWeeks = Math.min(
+      MAX_HORIZON_WEEKS,
+      weeksUntil(startDate, goalProfile.targetDate),
+    );
+  }
+
+  const adjusted = await generateValidated({
+    feature: "plan-adjust",
+    schema: trainingPlanSchema,
+    system: PLAN_SYSTEM_PROMPT,
+    prompt: buildSkeletonAdjustmentRequest({
+      planJson: JSON.stringify(currentPlan, null, 2),
+      feedback,
+      goalProfileJson: JSON.stringify(goalProfile, null, 2),
+      numberOfWeeks,
+    }),
+  });
+  if (!adjusted.ok) return adjusted;
+  return { ok: true, plan: adjusted.object, startDate };
+}
+
+// ── Per-week enrichment (step 2 of 3) ───────────────────────────────────────
+
+export type EnrichWeekResult =
+  | { ok: true; week: TrainingPlan["weeks"][number] }
+  | { ok: false; error: string };
+
+/**
+ * Step 2 (called once per week): enrich a single week with concrete exercises.
+ * The model sees the full skeleton for cross-week context but only outputs
+ * exercises for the requested week. Best-effort: on failure, the caller keeps
+ * the un-enriched skeleton week.
+ */
+export async function enrichPlanWeek(
+  plan: TrainingPlan,
+  weekNumber: number,
+): Promise<EnrichWeekResult> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
+  const week = plan.weeks.find((w) => w.weekNumber === weekNumber);
+  if (!week) return { ok: false, error: `Week ${weekNumber} not found in plan.` };
+
+  const now = new Date().toISOString();
+  const [profile, recentDetail, catalog] = await Promise.all([
+    profileSummary(supabase, user.id),
+    recentDetailedWorkouts(supabase, user.id, now, 10),
+    exerciseCatalogSummary(supabase),
+  ]);
+
+  const enriched = await generateValidated({
+    feature: "plan-enrich",
+    schema: planEnrichmentSchema,
+    system: PLAN_ENRICHMENT_SYSTEM_PROMPT,
+    prompt: buildWeekEnrichmentRequest({
+      planJson: JSON.stringify(plan, null, 2),
+      weekNumber,
+      profileSummary: profile,
+      recentDetail,
+      exerciseCatalog: catalog,
+    }),
+  });
+
+  if (!enriched.ok || enriched.object.days.length === 0) {
+    return { ok: true, week };
+  }
+
+  const bySlot = new Map(
+    enriched.object.days.map((d) => [`${d.dayOfWeek}`, d.exercises]),
+  );
+
+  return {
+    ok: true,
+    week: {
+      ...week,
+      days: week.days.map((day) => {
+        const exercises = bySlot.get(day.dayOfWeek);
+        return exercises && !day.isRestDay ? { ...day, exercises } : day;
+      }),
+    },
+  };
+}
+
+// ── Save plan (step 3 of 3) ─────────────────────────────────────────────────
+
+/**
+ * Step 3: archive any active plan and save the finished plan. Called once after
+ * the client has collected the enriched weeks back into the full plan.
+ */
+export async function savePlan(
+  goalProfile: GoalProfile,
+  plan: TrainingPlan,
+  startDate: string,
+): Promise<GeneratePlanResult> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) redirect("/login");
+
   await supabase
     .from("training_plans")
     .update({ status: "archived" })
     .eq("user_id", user.id)
-    .eq("status", "active"); // RLS also scopes to the owner
+    .eq("status", "active");
 
   const { data: row, error } = await supabase
     .from("training_plans")
