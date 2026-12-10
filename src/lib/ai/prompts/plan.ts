@@ -84,6 +84,38 @@ Monday→Sunday.
 `.trim();
 }
 
+// ── Skeleton adjustment (user requested changes before enrichment) ───────────
+
+/**
+ * Builds the prompt for adjusting a skeleton the user has previewed and wants
+ * to tweak ("move the long run to Saturday", "make week 3 a deload").
+ */
+export function buildSkeletonAdjustmentRequest(input: {
+  planJson: string;
+  feedback: string;
+  goalProfileJson: string;
+  numberOfWeeks: number;
+}): string {
+  return `
+Here is the current plan skeleton (JSON):
+
+${input.planJson}
+
+The athlete reviewed this skeleton and wants the following changes:
+
+"${input.feedback}"
+
+Apply the requested changes while preserving the overall periodization and
+structure. Keep exactly ${input.numberOfWeeks} weeks, 7 days per week
+(Monday→Sunday). Maintain the same metric labels across weeks.
+
+The athlete's goal profile for reference:
+${input.goalProfileJson}
+
+Return the full revised plan skeleton.
+`.trim();
+}
+
 // ── Enrichment pass (fill concrete exercises into detail-worthy days) ─────────
 //
 // The skeleton deliberately stays high-level, but some days — a gym/strength
@@ -125,21 +157,28 @@ Crucial limits:
 `.trim();
 
 /**
- * Build the enrichment request: the just-generated skeleton (so the model can
- * see every day's focus/target and pick which to detail), plus the same athlete
- * context and the loggable exercise catalog (prefer names already in it).
+ * Build a per-week enrichment request. The model sees the FULL skeleton for
+ * cross-week context (periodization, progression) but only outputs exercises
+ * for the requested week. This keeps each call small and fast while preserving
+ * coherence with the broader plan.
  */
-export function buildPlanEnrichmentRequest(input: {
-  planJson: string; // JSON.stringify(the generated skeleton)
+export function buildWeekEnrichmentRequest(input: {
+  planJson: string; // JSON.stringify(the full skeleton)
+  weekNumber: number;
   profileSummary: string;
   recentDetail: string; // last ~10 days, per-workout detail + notes
   exerciseCatalog: string; // the loggable catalog, grouped by type
 }): string {
   return `
-Here is the training-plan skeleton you just designed (JSON). Each day has a
-focus and a high-level target:
+Here is the full training-plan skeleton (JSON) for context — the athlete's
+periodization, phases, and all weekly targets:
 
 ${input.planJson}
+
+Focus on **Week ${input.weekNumber}** only. Add concrete exercises to the days
+in that week that warrant a movement list (gym/strength days, circuits,
+rehab/mobility sessions). Leave simple single-activity days (easy runs, long
+runs, swims, soccer, rest) as-is — return only the days you chose to enrich.
 
 What the athlete's profile says about them (respect injuries, equipment, and
 preferences when choosing movements):
@@ -153,9 +192,7 @@ ${input.exerciseCatalog}
 When a movement you want is already in this catalog, use its exact name. It's
 fine to name a standard movement that isn't listed yet.
 
-Now go through the plan and add concrete exercises to the days that warrant them
-(gym/strength days, circuits, rehab/mobility sessions). Leave simple
-single-activity days (easy runs, long runs, swims, soccer, rest) high-level —
-return only the days you chose to enrich.
+Return enrichments ONLY for days in Week ${input.weekNumber}. Every weekNumber
+in your response must be ${input.weekNumber}.
 `.trim();
 }

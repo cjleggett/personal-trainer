@@ -213,6 +213,19 @@ export default async function DashboardPage() {
   }
   const sessionsRemaining = Math.max(0, weeklyTarget - sessionsThisWeek);
 
+  // Detect whether the active plan's last day has passed.
+  const planCompleted =
+    parsed?.success && planRow
+      ? (() => {
+          const lastDay = dateForSlot(
+            planRow.start_date,
+            parsed.data.weeks.length,
+            6,
+          );
+          return today > lastDay;
+        })()
+      : false;
+
   const greetingName = profile?.display_name?.trim().split(/\s+/)[0];
 
   // Nudge the athlete to re-evaluate a plan that's gone untouched/unreviewed for
@@ -291,6 +304,25 @@ export default async function DashboardPage() {
             </div>
             <span className="shrink-0 rounded-full bg-rust px-4 py-1.5 text-sm font-medium text-on-rust">
               Re-evaluate
+            </span>
+          </Link>
+        )}
+
+        {planCompleted && (
+          <Link
+            href="/plan?new=1"
+            className="group flex items-center justify-between gap-4 rounded-2xl border border-rust/30 bg-rust-soft px-5 py-4"
+          >
+            <div className="min-w-0">
+              <p className="font-serif text-base font-semibold text-ink">
+                Your plan has finished
+              </p>
+              <p className="mt-0.5 text-sm text-muted">
+                Ready for the next one? Your workouts are kept.
+              </p>
+            </div>
+            <span className="shrink-0 rounded-full bg-rust px-4 py-1.5 text-sm font-medium text-on-rust">
+              New plan
             </span>
           </Link>
         )}
@@ -426,9 +458,16 @@ export default async function DashboardPage() {
                   );
                 })}
               </ol>
+            ) : planCompleted ? (
+              <p className="text-sm text-muted">
+                All weeks complete.{" "}
+                <Link href="/plan?new=1" className="font-medium text-rust hover:underline">
+                  Start a new plan →
+                </Link>
+              </p>
             ) : (
               <p className="text-sm text-muted">
-                This plan has no upcoming days — it may have finished.
+                No upcoming days on this plan.
               </p>
             )}
           </section>
