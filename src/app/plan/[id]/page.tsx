@@ -260,7 +260,13 @@ export default async function PlanDetailPage({
           ))}
         </div>
 
-        <div className="mt-2 flex justify-end border-t border-line pt-4">
+        <div className="mt-2 flex items-start justify-between gap-3 border-t border-line pt-4">
+          <Link
+            href="/plan?new=1"
+            className="text-sm font-medium text-ink hover:underline"
+          >
+            Start a new plan →
+          </Link>
           <DeletePlanButton planId={id} />
         </div>
       </main>

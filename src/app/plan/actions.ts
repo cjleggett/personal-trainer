@@ -367,7 +367,7 @@ export async function savePlan(
     return { ok: false, error: error?.message ?? "Could not save the plan." };
   }
 
-  revalidatePath("/plan");
+  revalidatePath("/dashboard");
   return { ok: true, planId: row.id };
 }
 
