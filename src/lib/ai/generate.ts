@@ -1,5 +1,10 @@
 import { generateObject, generateText, Output, stepCountIs } from "ai";
-import type { ModelMessage, ToolSet, LanguageModelUsage } from "ai";
+import type {
+  ModelMessage,
+  ToolSet,
+  LanguageModel,
+  LanguageModelUsage,
+} from "ai";
 import type { z } from "zod";
 import { generationModel, GENERATION_MODEL_ID } from "./config";
 import { recordTokenUsage } from "@/lib/logging/token-usage";
@@ -26,11 +31,15 @@ export const GENERATE_TIMEOUT_MS = 120_000;
  * The tool-using path (coach, plan-edit) gets a longer timeout than a single-shot
  * call: one "turn" can be several sequential model round-trips (up to
  * DEFAULT_MAX_STEPS) — a couple of history lookups, maybe a catalog write, then
- * the final structured answer — so the 45s single-call budget is too tight for
- * the chain. Single-shot calls (intake, plan generation) keep the shorter budget
- * so a genuinely stuck request still fails fast and the UI recovers.
+ * the final structured answer — so the single-call budget is too tight for the
+ * chain. Single-shot calls (intake, plan generation) keep the shorter budget so
+ * a genuinely stuck request still fails fast and the UI recovers.
+ *
+ * NOTE: this must stay comfortably under the page-level `maxDuration` that caps
+ * the Server Action on the platform (see src/app/dashboard/page.tsx) — the abort
+ * should fire first with a friendly message, before the function is hard-killed.
  */
-export const GENERATE_TOOLS_TIMEOUT_MS = 90_000;
+export const GENERATE_TOOLS_TIMEOUT_MS = 150_000;
 
 export type GenerateResult<T> =
   | { ok: true; object: T }
@@ -125,10 +134,16 @@ export async function generateValidated<T>(input: {
   }
 }
 
-/** Record a model call's token usage best-effort (see recordTokenUsage). */
-async function logUsage(u: LanguageModelUsage, feature?: string) {
+/** Record a model call's token usage best-effort (see recordTokenUsage). The
+ * `modelId` tags the row for pricing, so it must match the model that actually
+ * ran (the coach uses a different model than the default — see config.ts). */
+async function logUsage(
+  u: LanguageModelUsage,
+  feature?: string,
+  modelId: string = GENERATION_MODEL_ID,
+) {
   await recordTokenUsage({
-    model: GENERATION_MODEL_ID,
+    model: modelId,
     feature: feature ?? null,
     usage: {
       inputTokens: u.inputTokens ?? 0,
@@ -160,6 +175,11 @@ export async function generateValidatedWithTools<T>(input: {
   maxSteps?: number;
   /** Overrides the abort timeout; defaults to the longer tool-loop budget. */
   timeoutMs?: number;
+  /** Overrides the model (and `modelId` for pricing). Defaults to the Opus
+   * generation model; the coach passes the faster coachModel. Pass BOTH so the
+   * token-usage row is tagged with the model that actually ran. */
+  model?: LanguageModel;
+  modelId?: string;
   /** Tags the token-usage record so the /usage page can break down by feature. */
   feature?: string;
 }): Promise<GenerateResult<T>> {
@@ -168,7 +188,7 @@ export async function generateValidatedWithTools<T>(input: {
   );
   try {
     const result = await generateText({
-      model: generationModel,
+      model: input.model ?? generationModel,
       system: withCurrentDate(input.system),
       messages: input.messages,
       tools: input.tools,
@@ -178,7 +198,7 @@ export async function generateValidatedWithTools<T>(input: {
     });
 
     // `totalUsage` sums every step (each tool round-trip is its own model call).
-    await logUsage(result.totalUsage, input.feature);
+    await logUsage(result.totalUsage, input.feature, input.modelId);
 
     return { ok: true, object: result.output };
   } catch (err) {

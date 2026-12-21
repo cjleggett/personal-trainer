@@ -6,6 +6,7 @@ import type { ModelMessage } from "ai";
 import { createClient } from "@/lib/supabase/server";
 import { coachTurnSchema, type CoachTurn } from "@/lib/ai/schemas";
 import { generateValidatedWithTools } from "@/lib/ai/generate";
+import { coachModel, COACH_MODEL_ID } from "@/lib/ai/config";
 import { buildCoachTools } from "@/lib/ai/coach-tools";
 import {
   COACH_SYSTEM_PROMPT,
@@ -72,6 +73,12 @@ async function runCoachTurn(
     schema: coachTurnSchema,
     system: `${COACH_SYSTEM_PROMPT}\n\n${planStateBlock(plan)}`,
     messages,
+    // The coach runs on a faster model than the default Opus generation model —
+    // its agentic tool loop is several round-trips, and Opus per-hop latency
+    // overran the request timeout (see config.ts). Pass the id too so token
+    // usage is priced against the model that actually ran.
+    model: coachModel,
+    modelId: COACH_MODEL_ID,
     // Read-only query tools scoped to THIS user; the model can't widen the scope.
     tools: buildCoachTools(supabase, userId),
   });
