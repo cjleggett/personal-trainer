@@ -16,6 +16,16 @@ import { prescribedWorkoutText } from "@/lib/logging/workout-text";
 import { CoachChat } from "./CoachChat";
 import { TimezoneSync } from "./TimezoneSync";
 
+/**
+ * Raise the platform execution limit for Server Actions invoked from this page
+ * (the coach — see coach-actions.ts). A coach turn is an agentic tool loop that
+ * can run up to ~150s (GENERATE_TOOLS_TIMEOUT_MS); without this the platform's
+ * default function timeout would kill it first, and the in-code abort + friendly
+ * "took too long" message would never get to run. Kept above the abort budget so
+ * our own timeout fires first. (Requires a Vercel plan whose cap allows it.)
+ */
+export const maxDuration = 180;
+
 /** How many upcoming plan days to surface on the dashboard. */
 const UPCOMING_COUNT = 4;
 

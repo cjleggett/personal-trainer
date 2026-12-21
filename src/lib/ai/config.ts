@@ -15,5 +15,15 @@ import { anthropic } from "@ai-sdk/anthropic";
 export const GENERATION_MODEL_ID = "claude-opus-4-8";
 
 // Production-quality generation. (Was temporarily on claude-haiku-4-5 while
-// iterating on prompts.) Opus 4.8 is the most capable Opus-tier model.
+// iterating on prompts.) Opus 4.8 is the most capable Opus-tier model. Used for
+// the heavy single-shot calls (intake, full plan generation) where quality
+// matters most and there's no tool loop multiplying latency.
 export const generationModel = anthropic(GENERATION_MODEL_ID);
+
+// The coach runs an interactive, agentic tool loop (query history, edit the
+// plan, answer) — several sequential model round-trips per turn. On Opus each
+// hop is slow enough that a multi-step turn blows past the request timeout, so
+// the coach runs on Sonnet 4.6: still strong at tool-use and plan editing, but
+// fast enough to keep the loop under budget. Change the coach model HERE only.
+export const COACH_MODEL_ID = "claude-sonnet-4-6";
+export const coachModel = anthropic(COACH_MODEL_ID);
