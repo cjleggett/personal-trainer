@@ -7,8 +7,9 @@ import {
   type TrainingPlan,
   type PlanWeek,
 } from "@/lib/ai/schemas";
-import { dateForSlot } from "@/lib/logging/plan-dates";
+import { dateForSlot, todayInTimeZone } from "@/lib/logging/plan-dates";
 import { prescribedWorkoutText } from "@/lib/logging/workout-text";
+import { cookies } from "next/headers";
 import { CopyButton } from "@/components/CopyButton";
 import { DeletePlanButton } from "./DeletePlanButton";
 import { EditPlanChat } from "./EditPlanChat";
@@ -120,6 +121,15 @@ export default async function PlanDetailPage({
   }
   const plan: TrainingPlan = parsed.data;
 
+  const timeZone = (await cookies()).get("tz")?.value;
+  const today = todayInTimeZone(timeZone);
+  const lastDay = dateForSlot(
+    row.start_date,
+    plan.weeks.length,
+    6, // Sunday of the last week
+  );
+  const planCompleted = today > lastDay;
+
   return (
     <>
       <Header email={user.email} />
@@ -127,6 +137,25 @@ export default async function PlanDetailPage({
         <Link href="/dashboard" className="text-sm text-muted hover:text-ink">
           ← Back to dashboard
         </Link>
+
+        {planCompleted && (
+          <Link
+            href="/plan?new=1"
+            className="group flex items-center justify-between gap-4 rounded-2xl border border-rust/30 bg-rust-soft px-5 py-4"
+          >
+            <div className="min-w-0">
+              <p className="font-serif text-base font-semibold text-ink">
+                This plan has finished
+              </p>
+              <p className="mt-0.5 text-sm text-muted">
+                Ready for the next one? Your workouts from this plan are kept.
+              </p>
+            </div>
+            <span className="shrink-0 rounded-full bg-rust px-4 py-1.5 text-sm font-medium text-on-rust">
+              New plan
+            </span>
+          </Link>
+        )}
 
         <header>
           <p className="text-sm font-semibold uppercase tracking-[0.12em] text-rust">

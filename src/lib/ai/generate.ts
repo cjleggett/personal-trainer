@@ -20,7 +20,7 @@ import { recordTokenUsage } from "@/lib/logging/token-usage";
  * Callers never see an exception, so their loading state always clears.
  */
 
-export const GENERATE_TIMEOUT_MS = 45_000;
+export const GENERATE_TIMEOUT_MS = 120_000;
 
 /**
  * The tool-using path (coach, plan-edit) gets a longer timeout than a single-shot
